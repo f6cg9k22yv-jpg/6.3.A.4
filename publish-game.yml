@@ -1,0 +1,73 @@
+name: Publish THE ENDLESS ROAD 4.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - intro.mp4
+      - Game-v4.0.zip
+      - .github/workflows/publish-game.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: build
+        name: Prepare game and launch video
+        shell: bash
+        run: |
+          set -euo pipefail
+          site="$(mktemp -d "$RUNNER_TEMP/road.XXXXXXXX")"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+          if [[ -f index.html || -f intro.mp4 ]]; then
+            for file in index.html intro.mp4; do
+              test -s "$file" || { echo "::error::Missing or empty $file in repository root"; exit 1; }
+            done
+            grep -Fq './intro.mp4' index.html || { echo "::error::Expected index.html referencing ./intro.mp4"; exit 1; }
+            cp index.html intro.mp4 "$site/"
+            video=intro.mp4
+          else
+            unzip -tq Game-v4.0.zip
+            unzip -qo Game-v4.0.zip 'index.html' 'js/*' 'vendor/*' 'ui/*' 'audio/*' 'video/intro.mp4' -d "$site"
+            cd "$site"
+            for asset in ui/{base,road,liquid}.css vendor/{three.core,three.module}.js js/{bank,cardetail,drive,fleet,game,glass,intro,legacy,materials,menu,models,panel,passes,post,shadows,sound,street,visual}.js; do
+              test -s "$asset" || { echo "::error::Missing $asset"; exit 1; }
+            done
+            for module in js/*.js vendor/*.js; do
+              node --input-type=module --check < "$module"
+            done
+            for id in aventador camry challenger corvette_c5 focus golf passat porsche_spyder skyline_r34 vaz2107; do
+              compgen -G "audio/$id/*.mp3" >/dev/null || { echo "::error::Missing audio for $id"; exit 1; }
+            done
+            video=video/intro.mp4
+          fi
+          cd "$site"
+          grep -Fq 'THE ENDLESS ROAD 4.0' index.html
+          test "$(head -c 8 "$video" | tail -c 4)" = ftyp || { echo "::error::Invalid MP4 header"; exit 1; }
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ steps.build.outputs.site }}
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4
